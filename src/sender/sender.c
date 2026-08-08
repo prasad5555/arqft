@@ -173,16 +173,41 @@ bool send_file(conn_t *c, fileinfo_t fi, const char *file_path)
         printf("[arqft:sender] %d / %d packets confirmed\n", total - remaining, total);
     }
 
+    /*
+     * Close handshake — loop until receiver confirms it has everything.
+     * If the receiver replies ACK_MISSING (packets lost on final window),
+     * retransmit exactly those packets and retry the close.
+     */
     {
         packet_t close_req = { .context_no = c->peer_ctx, .packet_type = PKT_ACK };
         close_req.data.akw.akw_type = ACK_CLOSE;
-        packet_t close_rep;
-        if (!exchange(c, &close_req, PKT_ACK, &close_rep)) {
-            fprintf(stderr, "[arqft:sender] close handshake failed\n");
-            goto done;
+
+        for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
+            packet_t close_rep;
+            if (!exchange(c, &close_req, PKT_ACK, &close_rep)) {
+                fprintf(stderr, "[arqft:sender] close handshake timed out\n");
+                goto done;
+            }
+
+            if (close_rep.data.akw.akw_type == ACK_CLOSE) {
+                printf("[arqft:sender] transfer complete — %d packets\n", total);
+                ret = true;
+                goto done;
+            }
+
+            /* Receiver still has missing packets — retransmit them */
+            int n_left = close_rep.data.akw.pac_size;
+            printf("[arqft:sender] close: retransmitting %d missing packet(s)\n", n_left);
+            packet_t dpkt = { .context_no = c->peer_ctx, .packet_type = PKT_DATA };
+            for (int m = 0; m < n_left; m++) {
+                int idx = close_rep.data.akw.pac[m];
+                if (idx < 0 || idx >= total) continue;
+                if (read_chunk(fp, idx, &dpkt.data.dp) < 0) goto done;
+                dpkt.pack_no = idx;
+                send_pkt(c, &dpkt);
+            }
         }
-        printf("[arqft:sender] transfer complete — %d packets\n", total);
-        ret = true;
+        fprintf(stderr, "[arqft:sender] close failed after max retries\n");
     }
 
 done:
