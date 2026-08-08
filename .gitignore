@@ -1,0 +1,8 @@
+# Test artifacts
+/tmp/rudp_test_*
+
+# Editor/IDE
+*.swp
+*.swo
+.vscode/
+.idea/
